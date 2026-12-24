@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0a0d13">
+<title>HomeWatcher — домашний кинотеатр</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23161c2a'/%3E%3Cpath d='M24 18v28l24-14z' fill='%23ffb454'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+
+<svg class="sprite" aria-hidden="true" focusable="false">
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></symbol>
+  <symbol id="i-prev" viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></symbol>
+  <symbol id="i-volume" viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 7.97v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/></symbol>
+  <symbol id="i-mute" viewBox="0 0 24 24"><path d="M16.5 12A4.5 4.5 0 0 0 14 7.97v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51A8.8 8.8 0 0 0 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06a8.99 8.99 0 0 0 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z"/></symbol>
+  <symbol id="i-fullscreen" viewBox="0 0 24 24"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></symbol>
+  <symbol id="i-exit-fullscreen" viewBox="0 0 24 24"><path d="M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z"/></symbol>
+  <symbol id="i-cc" viewBox="0 0 24 24"><path d="M19 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2zm-8 7H9.5v-.5h-2v3h2V13H11v1a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v1zm7 0h-1.5v-.5h-2v3h2V13H18v1a2 2 0 0 1-2 2h-2a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v1z"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><path d="M19.14 12.94c.04-.3.06-.61.06-.94s-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.48.48 0 0 0-.59.22L2.74 8.87a.47.47 0 0 0 .12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.48.48 0 0 0-.12-.61l-2.01-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M17.65 6.35A7.95 7.95 0 0 0 12 4a8 8 0 1 0 7.73 10h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2z"/></symbol>
+  <symbol id="i-film" viewBox="0 0 24 24"><path d="M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H8l2 4H7L5 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V4h-4z"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></symbol>
+  <symbol id="i-chevron-up" viewBox="0 0 24 24"><path d="M12 8l-6 6 1.41 1.41L12 10.83l4.59 4.58L18 14z"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></symbol>
+  <symbol id="i-zap" viewBox="0 0 24 24"><path d="M7 2v11h3v9l7-12h-4l4-8z"/></symbol>
+</svg>
+
+<div id="app">
+  <header class="topbar" id="topbar">
+    <a class="brand" href="#/" aria-label="На главную">
+      <span class="brand-mark"><svg><use href="#i-film"/></svg></span>
+      <span class="brand-text">
+        <strong>HomeWatcher</strong>
+        <small>домашний кинотеатр</small>
+      </span>
+    </a>
+    <div class="toolbar">
+      <label class="search">
+        <svg><use href="#i-search"/></svg>
+        <input id="search" type="search" placeholder="Поиск по названию…" autocomplete="off" spellcheck="false">
+      </label>
+      <select id="sort" class="select" title="Сортировка" aria-label="Сортировка">
+        <option value="name">По названию</option>
+        <option value="date">Сначала новые</option>
+        <option value="size">По размеру</option>
+        <option value="duration">По длительности</option>
+      </select>
+      <button id="btn-rescan" class="icon-btn bordered" title="Обновить библиотеку" aria-label="Обновить библиотеку">
+        <svg><use href="#i-refresh"/></svg>
+      </button>
+      <a href="#/settings" id="btn-settings" class="icon-btn bordered" title="Настройки" aria-label="Настройки">
+        <svg><use href="#i-gear"/></svg>
+      </a>
+    </div>
+  </header>
+
+  <main class="content" id="view-library">
+    <div id="scan-banner" class="notice hidden">
+      <span class="mini-spinner"></span>
+      <span id="scan-banner-text">Сканирую папку…</span>
+    </div>
+    <div id="library-meta" class="library-meta hidden">
+      <span id="library-count"></span>
+      <span class="dot">·</span>
+      <span id="library-folder"></span>
+    </div>
+    <section id="library" class="grid" aria-live="polite"></section>
+    <div id="empty" class="empty hidden">
+      <div class="empty-icon"><svg><use href="#i-film"/></svg></div>
+      <h2 id="empty-title"></h2>
+      <p id="empty-text"></p>
+      <div class="empty-actions" id="empty-actions"></div>
+    </div>
+  </main>
+
+  <section class="content settings hidden" id="view-settings">
+    <h1>Настройки</h1>
+
+    <div class="panel">
+      <h2><svg class="panel-ico"><use href="#i-folder"/></svg> Папка с фильмами</h2>
+      <div class="pathbox" id="settings-folder">—</div>
+      <p class="hint" id="settings-folder-hint"></p>
+      <div class="row" id="settings-folder-actions">
+        <button id="btn-pick" class="btn btn-primary">Изменить папку…</button>
+        <button id="btn-rescan2" class="btn">Пересканировать</button>
+      </div>
+      <p class="hint" id="settings-local-hint"></p>
+    </div>
+
+    <div class="panel">
+      <h2><svg class="panel-ico"><use href="#i-film"/></svg> Доступ из локальной сети</h2>
+      <p class="hint">Откройте этот адрес на телефоне, планшете, телевизоре или другом компьютере в той же сети:</p>
+      <ul class="url-list" id="settings-urls"></ul>
+      <p class="hint">Страница доступна всем устройствам в вашей локальной сети без пароля — не подключайте HomeWatcher к публичным сетям.</p>
+    </div>
+
+    <div class="panel">
+      <h2>О программе</h2>
+      <dl class="facts" id="settings-facts"></dl>
+    </div>
+  </section>
+</div>
+
+<div class="watch hidden" id="watch">
+  <div class="watch-stage" id="stage">
+    <video id="video" playsinline preload="metadata"></video>
+
+    <div class="watch-top" id="watch-top">
+      <button class="icon-btn glass" id="btn-back" title="Назад к библиотеке (Esc)" aria-label="Назад">
+        <svg><use href="#i-back"/></svg>
+      </button>
+      <div class="watch-title">
+        <h1 id="watch-name"></h1>
+        <span id="watch-sub" class="watch-sub"></span>
+      </div>
+      <div class="watch-nav">
+        <button class="icon-btn glass" id="btn-prev" title="Предыдущий фильм" aria-label="Предыдущий">
+          <svg><use href="#i-prev"/></svg>
+        </button>
+        <button class="icon-btn glass" id="btn-next" title="Следующий фильм" aria-label="Следующий">
+          <svg><use href="#i-next"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <button id="big-play" class="big-play hidden" aria-label="Смотреть">
+      <svg><use href="#i-play"/></svg>
+    </button>
+
+    <div id="spinner" class="spinner hidden" aria-hidden="true"></div>
+
+    <div id="resume-bar" class="resume-bar hidden">
+      <span id="resume-text"></span>
+      <button id="resume-yes" class="btn btn-small btn-primary">Продолжить</button>
+      <button id="resume-no" class="btn btn-small btn-ghost">С начала</button>
+    </div>
+
+    <div id="watch-error" class="watch-error hidden">
+      <svg><use href="#i-film"/></svg>
+      <p id="watch-error-text"></p>
+      <button class="btn" id="watch-error-back">Вернуться к библиотеке</button>
+    </div>
+
+    <div class="watch-controls" id="watch-controls">
+      <div class="progress" id="progress" role="slider" aria-label="Позиция воспроизведения" tabindex="0">
+        <div class="progress-track">
+          <div class="progress-buffered" id="progress-buffered"></div>
+          <div class="progress-played" id="progress-played"></div>
+          <div class="progress-thumb" id="progress-thumb"></div>
+        </div>
+        <div class="progress-tip" id="progress-tip">0:00</div>
+      </div>
+      <div class="controls-row">
+        <button id="btn-play" class="icon-btn" title="Воспроизведение (Пробел)" aria-label="Воспроизведение">
+          <svg><use href="#i-play"/></svg>
+        </button>
+        <div class="time">
+          <span id="time-cur">0:00</span><span class="muted"> / </span><span id="time-dur">0:00</span>
+        </div>
+        <span id="mode-chip" class="chip hidden"></span>
+        <div class="spacer"></div>
+        <div class="menu-wrap">
+          <button id="btn-cc" class="icon-btn" title="Субтитры" aria-label="Субтитры" aria-haspopup="true">
+            <svg><use href="#i-cc"/></svg>
+          </button>
+          <div class="menu hidden" id="menu-cc"></div>
+        </div>
+        <div class="menu-wrap">
+          <button id="btn-speed" class="text-btn" title="Скорость воспроизведения" aria-haspopup="true">1×</button>
+          <div class="menu hidden" id="menu-speed"></div>
+        </div>
+        <div class="volume">
+          <button id="btn-mute" class="icon-btn" title="Звук (m)" aria-label="Звук">
+            <svg><use href="#i-volume"/></svg>
+          </button>
+          <input id="volume" type="range" min="0" max="1" step="0.01" value="1" aria-label="Громкость">
+        </div>
+        <button id="btn-fs" class="icon-btn" title="Во весь экран (f)" aria-label="Во весь экран">
+          <svg><use href="#i-fullscreen"/></svg>
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="modal hidden" id="modal-browse" role="dialog" aria-modal="true" aria-labelledby="browse-title">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h3 id="browse-title">Выбор папки с фильмами</h3>
+      <button class="icon-btn" id="browse-close" aria-label="Закрыть"><svg><use href="#i-close"/></svg></button>
+    </div>
+    <div class="browse-path">
+      <button id="browse-up" class="btn btn-small" title="На уровень выше">↑ Вверх</button>
+      <input id="browse-current" type="text" spellcheck="false" autocomplete="off" placeholder="/путь/к/папке" aria-label="Текущий путь">
+      <button id="browse-go" class="btn btn-small">Перейти</button>
+    </div>
+    <div class="browse-list" id="browse-list"></div>
+    <div class="modal-foot">
+      <span class="hint" id="browse-info"></span>
+      <span class="spacer"></span>
+      <button id="browse-select" class="btn btn-primary">Выбрать эту папку</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
