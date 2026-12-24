@@ -622,6 +622,31 @@ svg { display: block; }
 }
 .watch-stage.idle { cursor: none; }
 
+.subtitle-overlay {
+  position: absolute;
+  left: 50%;
+  bottom: 112px;
+  transform: translateX(-50%);
+  z-index: 3;
+  max-width: min(88%, 1100px);
+  width: max-content;
+  padding: .22em .6em;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, .62);
+  color: #fff;
+  font-size: calc(clamp(17px, 3.1vh, 44px) * var(--sub-scale, 1));
+  line-height: 1.32;
+  font-weight: 500;
+  text-align: center;
+  white-space: pre-line;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, .9);
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  transition: bottom .2s ease;
+}
+.subtitle-overlay.subtitle-status { opacity: .85; font-style: italic; }
+.watch.idle .subtitle-overlay { bottom: 5vh; }
+
 .watch-top {
   position: absolute;
   top: 0;
@@ -845,8 +870,10 @@ svg { display: block; }
   right: 0;
   bottom: 48px;
   min-width: 160px;
-  max-height: 260px;
+  max-width: min(380px, calc(100vw - 32px));
+  max-height: 280px;
   overflow-y: auto;
+  overflow-x: hidden;
   padding: 6px;
   border-radius: 12px;
   background: rgba(18, 24, 38, .97);
@@ -869,7 +896,8 @@ svg { display: block; }
   font-size: 13.5px;
   text-align: left;
   cursor: pointer;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .menu button:hover { background: rgba(255, 255, 255, .09); }
 .menu button.active { color: var(--accent); }
@@ -962,4 +990,8 @@ svg { display: block; }
   .time .muted, #time-dur { display: none; }
   .chip { display: none; }
   .card-play { display: none; }
+  .controls-row { gap: 2px; }
+  .controls-row .icon-btn { width: 36px; height: 36px; }
+  .controls-row .text-btn { min-width: 36px; padding: 0 4px; font-size: 12.5px; }
+  .subtitle-overlay { bottom: 88px; }
 }

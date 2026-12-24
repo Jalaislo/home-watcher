@@ -40,6 +40,12 @@ VIDEO_EXTS = {
     ".ts", ".m2ts", ".mpg", ".mpeg", ".ogv", ".3gp", ".divx", ".vob",
 }
 SUB_EXTS = {".srt", ".vtt", ".ass", ".ssa"}
+# Текстовые кодеки субтитров, которые ffmpeg умеет конвертировать в WebVTT.
+TEXT_SUB_CODECS = {
+    "subrip", "srt", "ass", "ssa", "webvtt", "mov_text", "text",
+    "microdvd", "jacosub", "sami", "realtext", "subviewer", "subviewer1",
+    "vplayer", "mpl2", "pjs", "stl",
+}
 SKIP_DIRS = {
     "@eaDir", "#recycle", "lost+found", "$RECYCLE.BIN",
     "System Volume Information", ".Trash", ".Trashes", "@Recycle",
@@ -74,6 +80,21 @@ LANG_INFO = {
     "zh": ("zh", "中文"), "chi": ("zh", "中文"), "zho": ("zh", "中文"),
 }
 
+AUDIO_LANG_NAMES = {
+    "ru": "Русский", "rus": "Русский", "russian": "Русский",
+    "en": "English", "eng": "English", "english": "English",
+    "uk": "Українська", "ukr": "Українська", "ua": "Українська",
+    "de": "Deutsch", "ger": "Deutsch", "german": "Deutsch",
+    "fr": "Français", "fre": "Français", "french": "Français",
+    "es": "Español", "spa": "Español", "spanish": "Español",
+    "it": "Italiano", "ita": "Italiano",
+    "pl": "Polski", "pol": "Polski",
+    "tr": "Türkçe", "tur": "Türkçe",
+    "ja": "日本語", "jpn": "日本語",
+    "ko": "한국어", "kor": "한국어",
+    "zh": "中文", "chi": "中文", "zho": "中文",
+}
+
 MAX_TRANSCODES = 4
 MAX_THUMB_FAILS = 500
 
@@ -96,6 +117,9 @@ DATA_DIR = default_data_dir()
 CONFIG_FILE = DATA_DIR / "config.json"
 INDEX_FILE = DATA_DIR / "index.json"
 THUMBS_DIR = DATA_DIR / "thumbs"
+SUBS_DIR = DATA_DIR / "subs"
+# Версия формата кэша метаданных: при изменении старый кэш пересканируется.
+INDEX_VERSION = 4
 
 DEFAULT_CONFIG = {"media_dir": None, "port": 8080, "title": APP_NAME}
 
@@ -221,6 +245,18 @@ def _num(value):
         return None
 
 
+def _parse_rate(value):
+    """'24000/1001' -> 23.976; '25/1' -> 25.0."""
+    try:
+        num, den = str(value).split("/", 1)
+        num, den = float(num), float(den)
+        if den <= 0 or num <= 0:
+            return None
+        return num / den
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
 def probe_file(path: str) -> dict:
     """Возвращает метаданные видео через ffprobe или {} при неудаче."""
     if not FFPROBE:
@@ -273,6 +309,41 @@ def probe_file(path: str) -> dict:
         except (TypeError, ValueError):
             pass
 
+    fps = _parse_rate(video.get("avg_frame_rate")) or _parse_rate(video.get("r_frame_rate"))
+
+    subtitle_streams = []
+    for stream in streams:
+        if stream.get("codec_type") != "subtitle":
+            continue
+        codec = (stream.get("codec_name") or "").lower()
+        if codec not in TEXT_SUB_CODECS:
+            continue  # растровые (PGS/DVD) не конвертируются без OCR
+        tags = stream.get("tags") or {}
+        disp = stream.get("disposition") or {}
+        subtitle_streams.append({
+            "index": stream.get("index"),
+            "codec": codec,
+            "lang": (tags.get("language") or "").strip().lower(),
+            "title": safe_str(tags.get("title") or "").strip(),
+            "default": bool(disp.get("default")),
+            "forced": bool(disp.get("forced")),
+        })
+
+    audio_streams = []
+    for stream in streams:
+        if stream.get("codec_type") != "audio":
+            continue
+        tags = stream.get("tags") or {}
+        disp = stream.get("disposition") or {}
+        audio_streams.append({
+            "index": stream.get("index"),
+            "codec": (stream.get("codec_name") or "").lower(),
+            "lang": (tags.get("language") or "").strip().lower(),
+            "title": safe_str(tags.get("title") or "").strip(),
+            "channels": stream.get("channels"),
+            "default": bool(disp.get("default")),
+        })
+
     return {
         "duration": round(duration, 3) if duration and duration > 0 else None,
         "width": int(width) if width else None,
@@ -282,6 +353,10 @@ def probe_file(path: str) -> dict:
         "pix_fmt": video.get("pix_fmt"),
         "container": fmt.get("format_name"),
         "channels": audio.get("channels") if audio else None,
+        "fps": round(fps, 6) if fps else None,
+        "has_b_frames": int(video.get("has_b_frames") or 0),
+        "subtitle_streams": subtitle_streams,
+        "audio_streams": audio_streams,
     }
 
 
@@ -341,14 +416,108 @@ def find_subtitles(media_stem_lower: str, sub_files: list) -> list:
             "label": label,
             "lang": lang,
         })
-    # одинаковые подписи (например .srt и .vtt рядом) нумеруем
+    return result
+
+
+def dedupe_subtitle_labels(subs: list) -> None:
+    """Одинаковые подписи (например .srt и .vtt рядом или две дорожки с одним
+    названием) нумеруем, чтобы их можно было различить в меню."""
     seen = {}
-    for entry in result:
+    for entry in subs:
         key = entry["label"]
         seen[key] = seen.get(key, 0) + 1
         if seen[key] > 1:
             entry["label"] = f"{key} {seen[key]}"
+
+
+def embedded_subtitle_label(stream: dict) -> str:
+    lang = (stream.get("lang") or "").lower()
+    lang_name = LANG_INFO[lang][1] if lang in LANG_INFO else ""
+    title = (stream.get("title") or "").strip()
+    if title and lang_name:
+        label = f"{lang_name} — {title}"
+    elif title:
+        label = title
+    elif lang_name:
+        label = lang_name
+    else:
+        label = "Субтитры"
+    if stream.get("forced"):
+        label += " (форс.)"
+    return safe_str(label)
+
+
+def build_embedded_subtitles(streams: list) -> list:
+    """Описывает встроенные текстовые дорожки субтитров из метаданных ffprobe."""
+    result = []
+    for stream in streams or []:
+        stream_index = stream.get("index")
+        codec = (stream.get("codec") or "").lower()
+        if stream_index is None or codec not in TEXT_SUB_CODECS:
+            continue
+        lang = (stream.get("lang") or "").lower()
+        lang_code = LANG_INFO[lang][0] if lang in LANG_INFO else ""
+        result.append({
+            "kind": "embedded",
+            "name": f"встроенная дорожка #{stream_index}",
+            "label": embedded_subtitle_label(stream),
+            "lang": lang_code,
+            "stream_index": int(stream_index),
+            "codec": codec,
+        })
     return result
+
+
+def audio_track_label(stream: dict) -> str:
+    lang = (stream.get("lang") or "").lower()
+    lang_name = AUDIO_LANG_NAMES.get(lang, "")
+    title = (stream.get("title") or "").strip()
+    if title and lang_name:
+        label = f"{lang_name} — {title}"
+    elif title:
+        label = title
+    elif lang_name:
+        label = lang_name
+    else:
+        label = "Дорожка"
+    return safe_str(label)
+
+
+def public_audio_tracks(streams: list) -> list:
+    """Описывает аудиодорожки для интерфейса: index — позиция для ?a=,
+    stream_index — абсолютный номер потока в файле для ffmpeg -map."""
+    result = []
+    used = set()
+    for stream in streams or []:
+        stream_index = stream.get("index")
+        if stream_index is None:
+            continue
+        base = audio_track_label(stream)
+        label = base
+        suffix = 1
+        while label in used:
+            suffix += 1
+            label = f"{base} {suffix}"
+        used.add(label)
+        result.append({
+            "index": len(result),
+            "stream_index": int(stream_index),
+            "codec": stream.get("codec") or "",
+            "lang": stream.get("lang") or "",
+            "title": safe_str(stream.get("title") or ""),
+            "channels": stream.get("channels"),
+            "default": bool(stream.get("default")),
+            "label": label,
+        })
+    return result
+
+
+def default_audio_position(item: dict):
+    streams = item.get("audio_streams") or []
+    for pos, stream in enumerate(streams):
+        if stream.get("default"):
+            return pos
+    return 0 if streams else None
 
 
 def decode_text(data: bytes) -> str:
@@ -428,7 +597,13 @@ def load_subtitle_vtt(path: Path) -> str | None:
 def public_item(item: dict) -> dict:
     pub = {k: v for k, v in item.items() if k not in ("path", "rel")}
     pub["subtitles"] = [
-        {"index": idx, "name": s["name"], "label": s["label"], "lang": s["lang"]}
+        {
+            "index": idx,
+            "name": s["name"],
+            "label": s["label"],
+            "lang": s["lang"],
+            "kind": s.get("kind", "external"),
+        }
         for idx, s in enumerate(item.get("subtitles") or [])
     ]
     return pub
@@ -451,6 +626,8 @@ class Library:
         self._thumb_locks = {}
         self._thumb_guard = threading.Lock()
         self._thumb_fail = set()
+        self._sub_locks = {}
+        self._sub_guard = threading.Lock()
 
     # ---- состояние ----
     def snapshot(self) -> dict:
@@ -537,7 +714,11 @@ class Library:
         cache_files = {}
         try:
             raw = json.loads(INDEX_FILE.read_text(encoding="utf-8"))
-            if isinstance(raw, dict) and raw.get("root") == str(root_path):
+            if (
+                isinstance(raw, dict)
+                and raw.get("root") == str(root_path)
+                and raw.get("version") == INDEX_VERSION
+            ):
                 cache_files = raw.get("files") or {}
         except (OSError, ValueError):
             cache_files = {}
@@ -589,6 +770,10 @@ class Library:
             subs = find_subtitles(stem.lower(), subs_by_dir.get(os.path.dirname(full), []))
             for sub in subs:
                 sub["path"] = os.path.join(os.path.dirname(full), sub["name"])
+                sub["kind"] = "external"
+            if FFMPEG:
+                subs.extend(build_embedded_subtitles(meta.get("subtitle_streams") or []))
+            dedupe_subtitle_labels(subs)
             items.append({
                 "id": hashlib.sha1(rel.encode("utf-8", "surrogateescape")).hexdigest()[:12],
                 "name": safe_str(filename),
@@ -604,16 +789,23 @@ class Library:
                 "acodec": meta.get("acodec"),
                 "pix_fmt": meta.get("pix_fmt"),
                 "container": meta.get("container"),
+                "fps": meta.get("fps"),
+                "has_b_frames": meta.get("has_b_frames") or 0,
                 "playable": direct,
                 "transcode_mode": mode,
                 "subtitles": subs,
+                "audio_streams": public_audio_tracks(meta.get("audio_streams") or []),
                 "path": full,
             })
         items.sort(key=lambda it: it["title"].lower())
 
         try:
             DATA_DIR.mkdir(parents=True, exist_ok=True)
-            payload = {"root": str(root_path), "files": new_cache}
+            payload = {
+                "version": INDEX_VERSION,
+                "root": str(root_path),
+                "files": new_cache,
+            }
             tmp = INDEX_FILE.with_name(INDEX_FILE.name + f".tmp{os.getpid()}")
             tmp.write_text(json.dumps(payload, ensure_ascii=True), encoding="utf-8")
             os.replace(tmp, INDEX_FILE)
@@ -696,28 +888,182 @@ class Library:
             self._thumb_fail.add(item["id"])
             return None
 
+    # ---- встроенные субтитры ----
+    def _sub_lock(self, key: str) -> threading.Lock:
+        with self._sub_guard:
+            lock = self._sub_locks.get(key)
+            if lock is None:
+                lock = threading.Lock()
+                self._sub_locks[key] = lock
+            return lock
+
+    def embedded_subtitle_cache_path(self, item: dict, stream_index: int) -> Path:
+        return SUBS_DIR / f"{item['id']}-s{int(stream_index)}-{item['mtime']}.vtt"
+
+    def load_embedded_subtitle(self, item: dict, stream_index: int) -> str | None:
+        """Извлекает встроенную текстовую дорожку в WebVTT через ffmpeg.
+
+        Результат кэшируется на диске: первый запрос читает видеофайл
+        (для больших MKV это несколько секунд), следующие берут готовый VTT.
+        """
+        if not FFMPEG:
+            return None
+        out = self.embedded_subtitle_cache_path(item, stream_index)
+        try:
+            if out.exists() and out.stat().st_size > 0:
+                return out.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            pass
+        lock = self._sub_lock(f"{item['id']}:{stream_index}")
+        with lock:
+            try:
+                if out.exists() and out.stat().st_size > 0:
+                    return out.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                pass
+            try:
+                SUBS_DIR.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                return None
+            tmp = out.with_name(f".tmp-{out.name}-{threading.get_ident()}.vtt")
+            cmd = [
+                FFMPEG, "-nostdin", "-v", "error",
+                "-i", item["path"],
+                "-map", f"0:{int(stream_index)}",
+                "-f", "webvtt", "-y", str(tmp),
+            ]
+            try:
+                proc = subprocess.run(
+                    cmd, stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    timeout=600, check=False,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+                return None
+            if proc.returncode != 0 or not tmp.exists():
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+                return None
+            try:
+                text = tmp.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+                return None
+            if not text.lstrip("\ufeff").startswith("WEBVTT"):
+                text = "WEBVTT\n\n" + text.lstrip("\ufeff")
+            try:
+                os.replace(tmp, out)
+            except OSError:
+                pass
+            return text
+
 
 # --------------------------------------------------------------------------
 # Транскодирование
 # --------------------------------------------------------------------------
 
-def build_transcode_cmd(item: dict, start: float, mode: str) -> list:
+def video_copy_possible(item: dict) -> bool:
+    """Копируется ли видеопоток без перекодирования (H.264 8-бит)."""
+    if not FFMPEG:
+        return False
+    if item.get("transcode_mode") == "full":
+        return False
+    return (
+        item.get("vcodec") == "h264"
+        and item.get("pix_fmt") in (None, *COPY_PIX_FMTS)
+    )
+
+
+def probe_seek_start(item: dict, t: float) -> float:
+    """Возвращает фактическое время первого видеокадра, с которого ffmpeg
+    начнёт поток при `-ss t` (ключевой кадр/кластер не позже t)."""
+    if not FFMPEG or t <= 0.05:
+        return 0.0
+    cmd = [
+        FFMPEG, "-nostdin", "-v", "error", "-ss", f"{t:.3f}",
+        "-i", item["path"], "-map", "0:v:0", "-c", "copy",
+        "-frames:v", "1", "-copyts", "-f", "framecrc", "-",
+    ]
+    try:
+        proc = subprocess.run(
+            cmd, stdin=subprocess.DEVNULL, capture_output=True,
+            text=True, timeout=15, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return t
+    timebase = None
+    for line in proc.stdout.splitlines():
+        line = line.strip()
+        if line.startswith("#tb 0:"):
+            try:
+                num, den = line.split(":", 1)[1].strip().split("/")
+                timebase = int(num) / int(den)
+            except (ValueError, ZeroDivisionError):
+                timebase = None
+        elif line and not line.startswith("#") and timebase:
+            cols = [col.strip() for col in line.split(",")]
+            try:
+                pts = int(cols[2]) * timebase
+            except (ValueError, IndexError):
+                continue
+            return max(0.0, min(float(pts), float(t)))
+    return t
+
+
+def build_transcode_cmd(item: dict, start: float, mode: str, audio_pos=None) -> list:
     cmd = [FFMPEG, "-nostdin", "-hide_banner", "-loglevel", "error"]
     if start and start > 0.05:
+        if mode == "copy":
+            # В копировании видео звук тоже должен начинаться с того же
+            # ключевого кадра, а не с запрошенной секунды.
+            cmd += ["-noaccurate_seek"]
         cmd += ["-ss", f"{start:.3f}"]
-    cmd += ["-i", item["path"], "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn"]
+    cmd += ["-i", item["path"]]
+    streams = item.get("audio_streams") or []
+    audio_stream_index = None
+    if streams:
+        if audio_pos is None:
+            audio_pos = default_audio_position(item)
+        if audio_pos is not None and 0 <= audio_pos < len(streams):
+            audio_stream_index = streams[audio_pos].get("stream_index")
+    cmd += ["-map", "0:v:0"]
+    if audio_stream_index is not None:
+        cmd += ["-map", f"0:{audio_stream_index}"]
+    elif item.get("acodec"):
+        cmd += ["-map", "0:a:0?"]
+    cmd += ["-sn", "-dn"]
+    # При копировании видео ffmpeg сдвигает видео на задержку переупорядочивания
+    # B-кадров, а звук остаётся на месте — задерживаем звук на ту же величину.
+    audio_delay_ms = 0.0
+    if mode == "copy":
+        has_b = item.get("has_b_frames") or 0
+        fps = item.get("fps") or 0
+        if has_b > 0 and fps > 0:
+            audio_delay_ms = has_b * 1000.0 / fps
     if mode == "copy":
         cmd += ["-c:v", "copy"]
     else:
         cmd += [
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+            "-bf", "0",  # без B-кадров: нет сдвига видео относительно звука
             "-g", "48", "-keyint_min", "48",
             "-pix_fmt", "yuv420p", "-threads", "0",
             "-vf",
             "scale=w='min(1920,iw)':h='min(1080,ih)':"
             "force_original_aspect_ratio=decrease:force_divisible_by=2",
         ]
-    if item.get("acodec"):
+    if audio_stream_index is not None or item.get("acodec"):
+        if audio_delay_ms >= 1.0:
+            cmd += ["-af", f"adelay={audio_delay_ms:.1f}:all=1"]
         cmd += ["-c:a", "aac", "-b:a", "192k", "-ac", "2"]
     else:
         cmd += ["-an"]
@@ -913,6 +1259,10 @@ class Handler(BaseHTTPRequestHandler):
         match = re.fullmatch(r"/api/sub/([0-9a-f]{12})/(\d+)", path)
         if match:
             return self._serve_sub(match.group(1), int(match.group(2)))
+
+        match = re.fullmatch(r"/api/seekpoint/([0-9a-f]{12})", path)
+        if match:
+            return self._api_seekpoint(match.group(1), query)
 
         return self._send_json({"error": "Не найдено"}, 404)
 
@@ -1111,6 +1461,24 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json({"error": "Обложка недоступна"}, 404)
         self._send_bytes(data, "image/jpeg", cache="private, max-age=86400")
 
+    def _api_seekpoint(self, item_id: str, query):
+        item = self.app.library.get(item_id)
+        if not item:
+            return self._send_json({"error": "Файл не найден в библиотеке"}, 404)
+        try:
+            t = float((query.get("t") or ["0"])[0])
+        except ValueError:
+            t = 0.0
+        if t < 0:
+            t = 0.0
+        duration = item.get("duration")
+        if duration and t > duration - 1:
+            t = max(0.0, duration - 1)
+        actual = t
+        if t > 0.05 and video_copy_possible(item):
+            actual = probe_seek_start(item, t)
+        self._send_json({"t": actual, "requested": t})
+
     def _serve_sub(self, item_id: str, index: int):
         item = self.app.library.get(item_id)
         if not item:
@@ -1118,7 +1486,11 @@ class Handler(BaseHTTPRequestHandler):
         subs = item.get("subtitles") or []
         if index < 0 or index >= len(subs):
             return self._send_json({"error": "Субтитры не найдены"}, 404)
-        text = load_subtitle_vtt(Path(subs[index]["path"]))
+        sub = subs[index]
+        if sub.get("kind") == "embedded":
+            text = self.app.library.load_embedded_subtitle(item, sub["stream_index"])
+        else:
+            text = load_subtitle_vtt(Path(sub["path"]))
         if text is None:
             return self._send_json({"error": "Субтитры недоступны"}, 404)
         self._send_bytes(
@@ -1152,6 +1524,17 @@ class Handler(BaseHTTPRequestHandler):
         if duration and start > duration - 1:
             start = max(0.0, duration - 1)
 
+        audio_pos = None
+        raw_audio = (query.get("a") or [""])[0]
+        if raw_audio != "":
+            try:
+                audio_pos = int(raw_audio)
+            except ValueError:
+                return self._send_json({"error": "Некорректная озвучка"}, 400)
+            streams = item.get("audio_streams") or []
+            if audio_pos < 0 or audio_pos >= len(streams):
+                return self._send_json({"error": "Озвучка не найдена"}, 404)
+
         with self.app.transcode_lock:
             if self.app.active_transcodes >= MAX_TRANSCODES:
                 return self._send_json(
@@ -1160,7 +1543,7 @@ class Handler(BaseHTTPRequestHandler):
             self.app.active_transcodes += 1
         proc = None
         try:
-            cmd = build_transcode_cmd(item, start, mode)
+            cmd = build_transcode_cmd(item, start, mode, audio_pos)
             try:
                 proc = subprocess.Popen(
                     cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,

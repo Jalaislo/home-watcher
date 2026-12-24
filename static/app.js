@@ -632,6 +632,14 @@
     dragPos: 0,
     initialSeek: 0,
     selectedSub: -1,
+    cues: null,
+    cueCache: {},
+    subToken: 0,
+    subStatus: null,
+    subScale: 1,
+    audioPos: -1,
+    rafId: null,
+    transcodeToken: 0,
     rate: 1,
     clickTimer: null,
   };
@@ -757,8 +765,10 @@
   }
 
   function transcodeUrl(item, offset) {
-    const extra = watch.transcodeMode === 'full' ? '&mode=full' : '';
-    return '/api/transcode/' + item.id + '?t=' + (offset || 0).toFixed(2) + extra;
+    const parts = ['t=' + (offset || 0).toFixed(2)];
+    if (watch.audioPos >= 0) parts.push('a=' + watch.audioPos);
+    if (watch.transcodeMode === 'full') parts.push('mode=full');
+    return '/api/transcode/' + item.id + '?' + parts.join('&');
   }
 
   function attachDirect(startPos, autoplay) {
@@ -775,18 +785,48 @@
     else updatePlayIcon();
   }
 
-  function attachTranscode(startPos, autoplay, forcedMode) {
-    const video = $('video');
+  async function resolveSeekOffset(requested) {
+    const item = watch.item;
+    if (!item || requested <= 0.05 || watch.transcodeMode === 'full') return requested;
+    try {
+      const data = await api('/api/seekpoint/' + item.id + '?t=' + requested.toFixed(3));
+      if (data && typeof data.t === 'number' && isFinite(data.t) && data.t >= 0) {
+        return Math.min(data.t, requested);
+      }
+    } catch (e) { /* используем запрошенное время */ }
+    return requested;
+  }
+
+  async function attachTranscode(requested, autoplay, forcedMode) {
     if (forcedMode) watch.transcodeMode = forcedMode;
+    const item = watch.item;
+    if (!item) return;
+    const token = ++watch.transcodeToken;
+    const target = requested || 0;
     watch.mode = 'transcode';
-    watch.offset = startPos || 0;
+    watch.offset = target;
     watch.initialSeek = 0;
+    watch.pendingSeek = target;
+    if (autoplay) setSpinner(true);
+    updateProgressUI();
+    // При копировании видео поток начинается с ключевого кадра раньше
+    // запрошенного времени — узнаём его, чтобы синхронизировать субтитры и прогресс.
+    let contentOffset = target;
+    if (target > 0.05 && watch.transcodeMode !== 'full') {
+      contentOffset = await resolveSeekOffset(target);
+    }
+    if (token !== watch.transcodeToken || watch.item !== item) return;
+    const video = $('video');
+    watch.offset = contentOffset;
     watch.pendingSeek = null;
     setSpinner(!!autoplay);
     video.preload = 'none';
-    video.src = transcodeUrl(watch.item, watch.offset);
+    watch.switching = true;
+    video.src = transcodeUrl(item, target);
     video.load();
-    if (autoplay) requestPlay();
+    watch.switching = false;
+    updateProgressUI();
+    if (autoplay || watch.playingIntent) requestPlay();
     else { updatePlayIcon(); updateProgressUI(); }
   }
 
@@ -882,21 +922,9 @@
     const video = $('video');
     if (!watch.item) return;
     const wasPlaying = watch.playingIntent || !video.paused;
-    watch.switching = true;
-    watch.offset = time;
     watch.pendingSeek = null;
-    video.preload = 'none';
-    video.src = transcodeUrl(watch.item, time);
-    video.load();
-    watch.switching = false;
-    updateProgressUI();
-    if (wasPlaying) {
-      setSpinner(true);
-      requestPlay();
-    } else {
-      setSpinner(false);
-      updatePlayIcon();
-    }
+    attachTranscode(time, wasPlaying);
+    updatePlayIcon();
   }
 
   function seekBy(delta) {
@@ -947,35 +975,160 @@
     });
   }
 
-  // ---- субтитры ----
-  function buildSubtitleTracks(item) {
-    const video = $('video');
-    video.querySelectorAll('track').forEach((track) => track.remove());
-    (item.subtitles || []).forEach((sub) => {
-      const track = document.createElement('track');
-      track.kind = 'subtitles';
-      track.label = sub.label;
-      track.srclang = sub.lang || 'und';
-      track.src = '/api/sub/' + item.id + '/' + sub.index;
-      video.appendChild(track);
-    });
+  // ---- субтитры (собственный слой, синхронизированный по логическому времени) ----
+  function parseVttTime(raw) {
+    const match = /^(?:(\d+):)?(\d{1,2}):(\d{2})(?:[.,](\d{1,3}))?$/.exec((raw || '').trim());
+    if (!match) return null;
+    const hours = match[1] ? parseInt(match[1], 10) : 0;
+    const minutes = parseInt(match[2], 10);
+    const seconds = parseInt(match[3], 10);
+    const millis = match[4] ? parseInt(match[4].padEnd(3, '0'), 10) : 0;
+    return hours * 3600 + minutes * 60 + seconds + millis / 1000;
+  }
+
+  function cuePlainText(raw) {
+    return raw
+      .replace(/<[^>]*>/g, '')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .replace(/&quot;/gi, '"')
+      .replace(/&#39;|&apos;/gi, "'")
+      .replace(/&amp;/gi, '&')
+      .trim();
+  }
+
+  function parseVtt(text) {
+    const clean = String(text || '').replace(/^\ufeff/, '').replace(/\r\n?/g, '\n');
+    const blocks = clean.split(/\n{2,}/);
+    const cues = [];
+    for (const block of blocks) {
+      const lines = block.split('\n');
+      let first = 0;
+      while (first < lines.length && !lines[first].trim()) first += 1;
+      if (first >= lines.length) continue;
+      const head = lines[first].trim();
+      if (/^WEBVTT/.test(head) && !block.includes('-->')) continue;
+      if (/^(NOTE|STYLE|REGION)\b/.test(head)) continue;
+      let timeIndex = -1;
+      for (let i = first; i < Math.min(lines.length, first + 2); i += 1) {
+        if (lines[i].includes('-->')) { timeIndex = i; break; }
+      }
+      if (timeIndex < 0) continue;
+      const parts = lines[timeIndex].split('-->');
+      if (parts.length < 2) continue;
+      const start = parseVttTime(parts[0]);
+      const end = parseVttTime(parts[1].trim().split(/\s+/)[0]);
+      if (start == null || end == null || end <= start) continue;
+      const cueText = cuePlainText(lines.slice(timeIndex + 1).join('\n'));
+      if (!cueText) continue;
+      cues.push({ start, end, text: cueText });
+    }
+    cues.sort((a, b) => a.start - b.start);
+    return cues;
+  }
+
+  function showSubtitleStatus(text) {
+    watch.subStatus = text;
+    const overlay = $('subtitle-overlay');
+    overlay.textContent = text;
+    overlay.classList.add('subtitle-status');
+    overlay.classList.remove('hidden');
+  }
+
+  function hideSubtitleOverlay() {
+    const overlay = $('subtitle-overlay');
+    overlay.classList.add('hidden');
+    overlay.classList.remove('subtitle-status');
+    overlay.textContent = '';
   }
 
   function setSubtitle(index) {
-    const video = $('video');
+    const item = watch.item;
+    if (!item) return;
     watch.selectedSub = index;
-    const tracks = video.textTracks;
-    for (let i = 0; i < tracks.length; i += 1) {
-      tracks[i].mode = i === index ? 'showing' : 'disabled';
-    }
     updateCcButton();
+    if (index < 0) {
+      watch.subToken += 1;
+      watch.cues = null;
+      watch.subStatus = null;
+      hideSubtitleOverlay();
+      return;
+    }
+    const cached = watch.cueCache[index];
+    if (cached) {
+      watch.cues = cached;
+      watch.subStatus = null;
+      hideSubtitleOverlay();
+      updateSubtitle();
+      return;
+    }
+    const token = ++watch.subToken;
+    watch.cues = null;
+    showSubtitleStatus('Загрузка субтитров…');
+    fetch('/api/sub/' + item.id + '/' + index)
+      .then((response) => {
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        return response.text();
+      })
+      .then((text) => {
+        if (token !== watch.subToken || !watch.item || watch.item.id !== item.id) return;
+        const cues = parseVtt(text);
+        watch.cueCache[index] = cues;
+        watch.cues = cues;
+        watch.subStatus = null;
+        hideSubtitleOverlay();
+        updateSubtitle();
+      })
+      .catch(() => {
+        if (token !== watch.subToken) return;
+        watch.cues = null;
+        showSubtitleStatus('Не удалось загрузить субтитры');
+        setTimeout(() => {
+          if (token !== watch.subToken) return;
+          watch.subStatus = null;
+          hideSubtitleOverlay();
+        }, 2600);
+      });
+  }
+
+  function updateSubtitle() {
+    if (!watch.active || !watch.item) return;
+    if (watch.subStatus) return; // уже показываем «Загрузка…» или ошибку
+    const overlay = $('subtitle-overlay');
+    if (watch.selectedSub < 0 || !watch.cues || !watch.cues.length) {
+      if (!overlay.classList.contains('hidden')) hideSubtitleOverlay();
+      return;
+    }
+    const time = currentTime();
+    const parts = [];
+    for (const cue of watch.cues) {
+      if (cue.start > time) break;
+      if (time <= cue.end) parts.push(cue.text);
+    }
+    if (!parts.length) {
+      if (!overlay.classList.contains('hidden')) hideSubtitleOverlay();
+      return;
+    }
+    const text = parts.join('\n');
+    if (overlay.textContent !== text) overlay.textContent = text;
+    overlay.classList.remove('subtitle-status');
+    overlay.classList.remove('hidden');
+  }
+
+  function subtitleLoop() {
+    if (!watch.active) return;
+    updateSubtitle();
+    watch.rafId = requestAnimationFrame(subtitleLoop);
   }
 
   function updateCcButton() {
     const hasSubs = !!(watch.item && (watch.item.subtitles || []).length);
     const off = !hasSubs || watch.selectedSub < 0;
     $('btn-cc').classList.toggle('off', off);
-    $('btn-cc').title = hasSubs ? 'Субтитры' : 'Субтитры не найдены — положите .srt или .vtt рядом с видеофайлом';
+    $('btn-cc').title = hasSubs
+      ? 'Субтитры'
+      : 'Субтитров нет — положите .srt рядом с видео или проверьте встроенные дорожки';
   }
 
   function buildSubtitleMenu() {
@@ -1014,14 +1167,133 @@
     }
   }
 
+  // ---- размер субтитров ----
+  const SUB_SCALES = [0.8, 1, 1.25, 1.5, 1.75, 2];
+
+  function normalizeSubScale(value) {
+    const num = Number(value);
+    if (!isFinite(num) || num < 0.5 || num > 3) return 1;
+    return num;
+  }
+
+  function applySubtitleScale() {
+    $('watch').style.setProperty('--sub-scale', String(watch.subScale));
+    $('btn-subscale').title = 'Размер субтитров: ' + Math.round(watch.subScale * 100) + '%';
+  }
+
+  function buildSubscaleMenu() {
+    const menu = $('menu-subscale');
+    menu.textContent = '';
+    SUB_SCALES.forEach((scale) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      const label = document.createElement('span');
+      label.textContent = Math.round(scale * 100) + '%';
+      btn.appendChild(label);
+      if (Math.abs(scale - watch.subScale) < 0.001) {
+        btn.classList.add('active');
+        btn.appendChild(icon('check'));
+      }
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        watch.subScale = scale;
+        STORE.set('hw:subscale', scale);
+        applySubtitleScale();
+        buildSubscaleMenu();
+        closeMenus();
+        wakeControls();
+      });
+      menu.appendChild(btn);
+    });
+  }
+
+  // ---- озвучка ----
+  function defaultAudioPos(item) {
+    const list = (item && item.audio_streams) || [];
+    if (!list.length) return null;
+    const idx = list.findIndex((track) => track.default);
+    return idx >= 0 ? idx : 0;
+  }
+
+  function transcodeModeFor(item) {
+    if (item.transcode_mode === 'copy' || item.transcode_mode === 'full') return item.transcode_mode;
+    if (item.vcodec === 'h264' &&
+        (!item.pix_fmt || item.pix_fmt === 'yuv420p' || item.pix_fmt === 'yuvj420p')) {
+      return 'copy';
+    }
+    return 'full';
+  }
+
+  function buildAudioMenu() {
+    const menu = $('menu-audio');
+    menu.textContent = '';
+    const list = (watch.item && watch.item.audio_streams) || [];
+    if (!list.length) {
+      const note = document.createElement('button');
+      note.type = 'button';
+      note.disabled = true;
+      note.textContent = 'Аудиодорожек нет';
+      note.style.color = 'var(--muted)';
+      note.style.cursor = 'default';
+      menu.appendChild(note);
+      return;
+    }
+    list.forEach((track) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      const label = document.createElement('span');
+      label.textContent = track.label;
+      btn.appendChild(label);
+      if (track.index === watch.audioPos) {
+        btn.classList.add('active');
+        btn.appendChild(icon('check'));
+      }
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        selectAudio(track.index);
+      });
+      menu.appendChild(btn);
+    });
+  }
+
+  function selectAudio(pos) {
+    closeMenus();
+    const item = watch.item;
+    if (!item) return;
+    if (pos === watch.audioPos) { wakeControls(); return; }
+    const list = item.audio_streams || [];
+    if (pos < 0 || pos >= list.length) return;
+    const time = currentTime();
+    const video = $('video');
+    const wasPlaying = watch.playingIntent || !video.paused;
+    watch.audioPos = pos;
+    STORE.set('hw:audio:' + item.id, pos);
+    buildAudioMenu();
+    const defaultAudio = defaultAudioPos(item);
+    watch.switching = true;
+    if (item.playable && pos === defaultAudio) {
+      watch.mode = 'direct';
+      watch.transcodeMode = null;
+      setModeChip(null);
+      attachDirect(time, wasPlaying);
+    } else {
+      watch.mode = 'transcode';
+      watch.transcodeMode = transcodeModeFor(item);
+      setModeChip(modeLabel(watch.transcodeMode));
+      attachTranscode(time, wasPlaying);
+    }
+    watch.switching = false;
+    toast('Озвучка: ' + list[pos].label);
+    wakeControls();
+  }
+
   // ---- меню и автoскрытие контролов ----
   function anyMenuOpen() {
-    return !$('menu-cc').classList.contains('hidden') || !$('menu-speed').classList.contains('hidden');
+    return !!document.querySelector('.watch-controls .menu:not(.hidden)');
   }
 
   function closeMenus() {
-    $('menu-cc').classList.add('hidden');
-    $('menu-speed').classList.add('hidden');
+    document.querySelectorAll('.watch-controls .menu').forEach((menu) => menu.classList.add('hidden'));
   }
 
   function toggleMenu(id) {
@@ -1068,7 +1340,10 @@
     video.muted = !!savedMuted;
     const savedRate = STORE.get('hw:rate', 1);
     watch.rate = typeof savedRate === 'number' && savedRate > 0 ? savedRate : 1;
+    watch.subScale = normalizeSubScale(STORE.get('hw:subscale', 1));
     applyRate();
+    applySubtitleScale();
+    buildSubscaleMenu();
     updateVolumeUI();
   }
 
@@ -1148,10 +1423,33 @@
     watch.pendingSeek = null;
     watch.dragging = false;
     watch.selectedSub = -1;
+    watch.cues = null;
+    watch.cueCache = {};
+    watch.subStatus = null;
+    watch.subToken += 1;
     watch.initialSeek = 0;
+    watch.audioPos = -1;
+    cancelAnimationFrame(watch.rafId);
+    watch.rafId = null;
+
+    const audioTracks = item.audio_streams || [];
+    const defaultAudio = defaultAudioPos(item);
+    let audioPos = defaultAudio === null ? -1 : defaultAudio;
+    const savedAudio = Number(STORE.get('hw:audio:' + item.id, NaN));
+    if (audioTracks.length && Number.isInteger(savedAudio) &&
+        savedAudio >= 0 && savedAudio < audioTracks.length) {
+      audioPos = savedAudio;
+    }
+    const hasFfmpeg = !!(state.library && state.library.has_ffmpeg);
+    if (!hasFfmpeg && item.playable && audioPos !== defaultAudio) {
+      audioPos = defaultAudio === null ? -1 : defaultAudio;
+    }
+    watch.audioPos = audioPos;
+    const useDirect = item.playable && (audioPos === defaultAudio || audioPos === -1);
 
     hideWatchError();
     hideResumeBar();
+    hideSubtitleOverlay();
     closeMenus();
     setSpinner(false);
     setModeChip(null);
@@ -1166,10 +1464,11 @@
     $('progress-buffered').style.width = '0%';
     $('progress-thumb').style.left = '0%';
 
-    buildSubtitleTracks(item);
-    setSubtitle(-1);
     buildSubtitleMenu();
     updateCcButton();
+    buildAudioMenu();
+    buildSubscaleMenu();
+    applySubtitleScale();
     buildSpeedMenu();
     applyRate();
     updateVolumeUI();
@@ -1178,13 +1477,13 @@
     const canResume = saved > 15 && (!watch.duration || saved < watch.duration - 30);
     const startPos = canResume ? saved : 0;
 
-    if (item.playable) {
+    if (useDirect) {
       watch.mode = 'direct';
       watch.transcodeMode = null;
       attachDirect(startPos, false);
-    } else if (item.transcode_mode !== 'unavailable') {
+    } else if (hasFfmpeg && item.transcode_mode !== 'unavailable') {
       watch.mode = 'transcode';
-      watch.transcodeMode = item.transcode_mode === 'copy' ? 'copy' : 'full';
+      watch.transcodeMode = transcodeModeFor(item);
       setModeChip(modeLabel(watch.transcodeMode));
       attachTranscode(startPos, false);
     } else {
@@ -1203,12 +1502,14 @@
     watch.saveTimer = setInterval(() => {
       if (watch.active && watch.item && !$('video').paused) savePosition();
     }, 4000);
+    watch.rafId = requestAnimationFrame(subtitleLoop);
   }
 
   function teardownWatch() {
     if (!watch.item && !watch.active) return;
     savePosition();
     watch.active = false;
+    watch.transcodeToken += 1;
     clearTimeout(watch.controlsTimer);
     clearTimeout(watch.seekTimer);
     clearInterval(watch.saveTimer);
@@ -1217,12 +1518,20 @@
     watch.saveTimer = null;
     watch.pendingSeek = null;
     watch.dragging = false;
+    cancelAnimationFrame(watch.rafId);
+    watch.rafId = null;
+    watch.subToken += 1;
+    watch.cues = null;
+    watch.cueCache = {};
+    watch.subStatus = null;
+    watch.selectedSub = -1;
+    watch.audioPos = -1;
     closeMenus();
     const video = $('video');
     try { video.pause(); } catch (e) { /* ignore */ }
     video.removeAttribute('src');
     video.load();
-    video.querySelectorAll('track').forEach((track) => track.remove());
+    hideSubtitleOverlay();
     $('watch').classList.remove('idle');
     $('stage').classList.remove('idle');
     $('progress').classList.remove('dragging');
@@ -1350,7 +1659,9 @@
     $('btn-play').addEventListener('click', () => { togglePlay(); wakeControls(); });
     $('btn-mute').addEventListener('click', toggleMute);
     $('btn-fs').addEventListener('click', toggleFullscreen);
+    $('btn-audio').addEventListener('click', (ev) => { ev.stopPropagation(); toggleMenu('menu-audio'); });
     $('btn-cc').addEventListener('click', (ev) => { ev.stopPropagation(); toggleMenu('menu-cc'); });
+    $('btn-subscale').addEventListener('click', (ev) => { ev.stopPropagation(); toggleMenu('menu-subscale'); });
     $('btn-speed').addEventListener('click', (ev) => { ev.stopPropagation(); toggleMenu('menu-speed'); });
     $('resume-yes').addEventListener('click', () => { hideResumeBar(); requestPlay(); });
     $('resume-no').addEventListener('click', () => {
