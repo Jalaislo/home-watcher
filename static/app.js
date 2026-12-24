@@ -620,6 +620,7 @@
     mode: 'direct',
     transcodeMode: null,
     offset: 0,
+    directBase: 0,
     duration: 0,
     playingIntent: false,
     fallbackFull: false,
@@ -649,7 +650,7 @@
   function currentTime() {
     const video = $('video');
     if (watch.mode === 'transcode') return watch.offset + (video.currentTime || 0);
-    return video.currentTime || 0;
+    return Math.max(0, (video.currentTime || 0) - watch.directBase);
   }
 
   function setSpinner(show) {
@@ -775,6 +776,7 @@
     const video = $('video');
     watch.mode = 'direct';
     watch.offset = 0;
+    watch.directBase = 0;
     watch.initialSeek = startPos || 0;
     watch.pendingSeek = null;
     setSpinner(false);
@@ -904,7 +906,7 @@
     const value = clampTarget(target);
     hideResumeBar();
     if (watch.mode === 'direct') {
-      try { video.currentTime = value; } catch (e) { /* ignore */ }
+      try { video.currentTime = value + watch.directBase; } catch (e) { /* ignore */ }
       updateProgressUI();
     } else {
       watch.pendingSeek = value;
@@ -1416,6 +1418,7 @@
     watch.item = item;
     watch.active = true;
     watch.offset = 0;
+    watch.directBase = 0;
     watch.duration = item.duration || 0;
     watch.playingIntent = false;
     watch.fallbackFull = false;
@@ -1670,7 +1673,7 @@
       if (watch.mode === 'direct') {
         const video = $('video');
         if (video.readyState >= 1) {
-          try { video.currentTime = 0; } catch (e) { /* ignore */ }
+          try { video.currentTime = watch.directBase; } catch (e) { /* ignore */ }
         }
       } else if (watch.mode === 'transcode') {
         restartTranscode(0);
@@ -1749,12 +1752,22 @@
     const video = $('video');
     video.addEventListener('loadedmetadata', () => {
       if (!watch.item) return;
+      if (watch.mode === 'direct') {
+        // Часть браузеров/контейнеров (например MKV с ненулевым start_time)
+        // отсчитывает currentTime от абсолютной метки контейнера, а не от 0.
+        // Субтитры и позиции в приложении — от начала содержимого.
+        const declared = Number(watch.item.start_time);
+        const cur = video.currentTime || 0;
+        const base = isFinite(declared) && declared > 0.05 ? declared : 0;
+        watch.directBase = base > 0 && Math.abs(cur - base) < Math.max(1, base * 0.5)
+          ? base : 0;
+      }
       updateDuration();
       applyRate();
       if (watch.mode === 'direct' && watch.initialSeek > 0) {
         const target = clampTarget(watch.initialSeek);
         watch.initialSeek = 0;
-        try { video.currentTime = target; } catch (e) { /* ignore */ }
+        try { video.currentTime = target + watch.directBase; } catch (e) { /* ignore */ }
       }
       updateProgressUI();
     });

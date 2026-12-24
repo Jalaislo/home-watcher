@@ -119,7 +119,7 @@ INDEX_FILE = DATA_DIR / "index.json"
 THUMBS_DIR = DATA_DIR / "thumbs"
 SUBS_DIR = DATA_DIR / "subs"
 # Версия формата кэша метаданных: при изменении старый кэш пересканируется.
-INDEX_VERSION = 4
+INDEX_VERSION = 5
 
 DEFAULT_CONFIG = {"media_dir": None, "port": 8080, "title": APP_NAME}
 
@@ -293,6 +293,7 @@ def probe_file(path: str) -> dict:
     duration = _num(fmt.get("duration")) or _num(video.get("duration"))
     if duration is None and audio is not None:
         duration = _num(audio.get("duration"))
+    start_time = _num(fmt.get("start_time")) or 0.0
 
     width = video.get("width")
     height = video.get("height")
@@ -346,6 +347,7 @@ def probe_file(path: str) -> dict:
 
     return {
         "duration": round(duration, 3) if duration and duration > 0 else None,
+        "start_time": round(start_time, 6) if start_time else 0.0,
         "width": int(width) if width else None,
         "height": int(height) if height else None,
         "vcodec": video.get("codec_name"),
@@ -547,7 +549,7 @@ SRT_TS_RE = re.compile(
 def _norm_vtt_ts(ts: str, ms: str) -> str:
     parts = ts.split(":")
     if len(parts) == 2:
-        h, m, s = 0, parts[0], parts[1]
+        h, m, s = 0, int(parts[0]), int(parts[1])
     else:
         h, m, s = int(parts[0]), int(parts[1]), int(parts[2])
     return f"{h:02d}:{m:02d}:{s:02d}.{ms.ljust(3, '0')[:3]}"
@@ -783,6 +785,7 @@ class Library:
                 "size": st.st_size,
                 "mtime": int(st.st_mtime),
                 "duration": meta.get("duration"),
+                "start_time": meta.get("start_time") or 0.0,
                 "width": meta.get("width"),
                 "height": meta.get("height"),
                 "vcodec": meta.get("vcodec"),
@@ -991,7 +994,8 @@ def probe_seek_start(item: dict, t: float) -> float:
     cmd = [
         FFMPEG, "-nostdin", "-v", "error", "-ss", f"{t:.3f}",
         "-i", item["path"], "-map", "0:v:0", "-c", "copy",
-        "-frames:v", "1", "-copyts", "-f", "framecrc", "-",
+        "-frames:v", "1", "-copyts", "-start_at_zero",
+        "-f", "framecrc", "-",
     ]
     try:
         proc = subprocess.run(
